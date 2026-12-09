@@ -216,9 +216,9 @@ data: [DONE]
 |---|---|---|
 | 非流式请求 | 400 `code 11101` | 归一为 400 + 原文 message |
 | 401 | 401 / body code 401 | 刷新 token 重试一次；失败返回 401 + 重新登录提示 |
-| 429 | 429 / `code 14003` 等 | 归一为 429；首版不自动退避 |
+| 429 | 429 / `code 14003` 等 | 归一为 429 + `Retry-After`（body `resetAt` 换算，钳制 1–300s）；不自动重试 |
 | 排队 | `code 6020/6021/6022` | 首版返回错误；后续可接 `/v2/chat/queue/status` |
-| 5xx | 5xx | 归一为 502 |
+| 5xx | 5xx（实测 520 APISIX 空 body） | 500/502/503/504/520 先重发 2 次（500ms 起指数退避）；终态归一为 502 |
 
 错误体常见字段：`code`、`msg`、`displayMsg.{en,zh,zh-hant}`、`requestId`、`retry_policy`、`actions`。
 

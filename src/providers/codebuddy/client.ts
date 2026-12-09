@@ -1,5 +1,6 @@
-// 传输层：头集合、gzip、401 刷新重试 — 对应 RFC-0001 §5.2/§5.7/§5.9
+// 传输层：头集合、gzip、401 刷新重试、5xx 重发 — 对应 RFC-0001 §5.2/§5.7/§5.9
 import { gzipSync } from "node:zlib";
+import { serviceLogger } from "../../shared/log";
 import { dumpUpstream, traceUpstream } from "../../shared/trace";
 import type { Credentials, ProductConfig } from "./types";
 
@@ -99,6 +100,18 @@ export async function fetchQueueStatus(opts: {
   };
 }
 
+// 5xx 重发策略：首次之外再重发 2 次，500ms 起指数退避（上限 5s）+ 0–200ms jitter。
+const RESEND_STATUS = new Set([500, 502, 503, 504, 520]);
+const RESEND_MAX_ATTEMPTS = 3;
+const RESEND_BASE_DELAY_MS = 500;
+const RESEND_MAX_DELAY_MS = 5000;
+const RESEND_JITTER_MS = 200;
+
+function resendDelayMs(attempt: number): number {
+  const exponential = Math.min(RESEND_BASE_DELAY_MS * 2 ** Math.max(0, attempt - 1), RESEND_MAX_DELAY_MS);
+  return exponential + Math.floor(Math.random() * (RESEND_JITTER_MS + 1));
+}
+
 export async function postChat(opts: {
   url: string;
   headers: Record<string, string>;
@@ -107,6 +120,8 @@ export async function postChat(opts: {
   onUnauthorized?: () => Promise<Record<string, string> | null>;
   /** 收到 6020 排队中时调用；返回 true 表示已等待并允许重试一次 */
   onQueue?: (peek: any) => Promise<boolean>;
+  /** 5xx 重发的等待实现；测试注入以消除真实等待 */
+  sleepImpl?: (ms: number) => Promise<void>;
 }): Promise<Response> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   dumpUpstream("codebuddy", opts.url, opts.body);
@@ -138,6 +153,16 @@ export async function postChat(opts: {
         }
       }
     }
+  }
+  // 5xx 重发：网关/代理错误（实测 520 空 body、毫秒级返回）说明请求未进入模型执行，重发安全；
+  // 4xx 与 200 帧内错误不在此列。
+  for (let attempt = 1; RESEND_STATUS.has(resp.status) && attempt < RESEND_MAX_ATTEMPTS; attempt++) {
+    const delay = resendDelayMs(attempt);
+    serviceLogger.warn(
+      `[codebuddy] 重试 class=server attempt=${attempt}/${RESEND_MAX_ATTEMPTS - 1} delay=${delay}ms status=${resp.status}`,
+    );
+    await (opts.sleepImpl ?? sleep)(delay);
+    resp = await send(headers);
   }
   return resp;
 }
@@ -186,6 +211,8 @@ export interface UpstreamError {
   status: number;
   message: string;
   code?: number;
+  /** 429 配额耗尽时的重置时刻（epoch 秒）；其它错误为 undefined */
+  resetAt?: number;
 }
 
 export async function readUpstreamError(resp: Response): Promise<UpstreamError> {
@@ -201,5 +228,10 @@ export async function readUpstreamError(resp: Response): Promise<UpstreamError> 
     // ignore
   }
   const message = body?.displayMsg?.en ?? body?.msg ?? body?.message ?? `upstream ${resp.status}`;
-  return { status: resp.status, message, code: body?.code ?? body?.error?.code };
+  return {
+    status: resp.status,
+    message,
+    code: body?.code ?? body?.error?.code,
+    resetAt: typeof body?.resetAt === "number" ? body.resetAt : undefined,
+  };
 }

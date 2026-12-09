@@ -284,6 +284,70 @@ describe("openai facade", () => {
     expect(j.error.type).toBe("rate_limit_error");
   });
 
+  test("429 quota error carries Retry-After from resetAt", async () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 120;
+    const fetchImpl = (async () =>
+      Response.json({ code: 6004, msg: "quota exhausted", resetAt }, { status: 429 })) as unknown as typeof fetch;
+    const facade = new CodeBuddyFacade(config, sourceWith(credentials).source, { fetchImpl });
+    const resp = await facade.handleChat(chatRequest({
+      model: "hy4flash-free",
+      messages: [{ role: "user", content: "hi" }],
+      stream: false,
+    }));
+    expect(resp.status).toBe(429);
+    expect(resp.headers.get("retry-after")).toBe("120");
+    const j: any = await resp.json();
+    expect(j.error.code).toBe(6004);
+  });
+
+  test("429 Retry-After clamps far-future resetAt to 300s", async () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 86_400;
+    const fetchImpl = (async () =>
+      Response.json({ code: 6004, msg: "quota exhausted", resetAt }, { status: 429 })) as unknown as typeof fetch;
+    const facade = new CodeBuddyFacade(config, sourceWith(credentials).source, { fetchImpl });
+    const resp = await facade.handleChat(chatRequest({
+      model: "hy4flash-free",
+      messages: [{ role: "user", content: "hi" }],
+      stream: false,
+    }));
+    expect(resp.status).toBe(429);
+    expect(resp.headers.get("retry-after")).toBe("300");
+  });
+
+  test("429 without resetAt omits Retry-After", async () => {
+    const fetchImpl = (async () => Response.json({ code: 14003, msg: "limit" }, { status: 429 })) as unknown as typeof fetch;
+    const facade = new CodeBuddyFacade(config, sourceWith(credentials).source, { fetchImpl });
+    const resp = await facade.handleChat(chatRequest({
+      model: "hy4flash-free",
+      messages: [{ role: "user", content: "hi" }],
+      stream: false,
+    }));
+    expect(resp.status).toBe(429);
+    expect(resp.headers.get("retry-after")).toBeNull();
+  });
+
+  test("empty 5xx upstream body is re-sent then becomes a named 502", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      return new Response("", { status: 520 });
+    }) as unknown as typeof fetch;
+    const facade = new CodeBuddyFacade(config, sourceWith(credentials).source, {
+      fetchImpl,
+      sleepImpl: async () => {},
+    });
+    const resp = await facade.handleChat(chatRequest({
+      model: "hy4flash-free",
+      messages: [{ role: "user", content: "hi" }],
+      stream: false,
+    }));
+    expect(resp.status).toBe(502);
+    expect(calls).toBe(3);
+    const j: any = await resp.json();
+    expect(j.error.message).toBe("upstream error 520");
+    expect(j.error.type).toBe("server_error");
+  });
+
   test("unknown model returns 404 model_not_found", async () => {
     const facade = new CodeBuddyFacade(config, sourceWith(credentials).source);
     const resp = await facade.handleChat(chatRequest({

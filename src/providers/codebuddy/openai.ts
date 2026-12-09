@@ -12,11 +12,18 @@ import type { Credentials, ProductConfig, Profile } from "./types";
 
 const PROFILES = new Set<Profile>(["chat", "ask", "craft"]);
 
-function jsonError(status: number, message: string, code?: any): Response {
+function jsonError(status: number, message: string, code?: any, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify({ error: { message, type: errorTypeForStatus(status), code: code ?? null } }), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
+}
+
+// 上游 429（配额耗尽）的 resetAt（epoch 秒）→ Retry-After 秒。
+// 配额重置常在数小时后：钳制到 [1, 300]，让客户端按短周期重试而不是挂起整场会话。
+function retryAfterSeconds(resetAt: number | undefined, now = Date.now()): number | null {
+  if (typeof resetAt !== "number" || !Number.isFinite(resetAt)) return null;
+  return Math.min(Math.max(Math.ceil(resetAt - now / 1000), 1), 300);
 }
 
 export class CodeBuddyFacade {
@@ -28,7 +35,7 @@ export class CodeBuddyFacade {
   constructor(
     private config: ProductConfig,
     source: CredentialSource,
-    private opts: { deviceToken?: string; fetchImpl?: typeof fetch } = {},
+    private opts: { deviceToken?: string; fetchImpl?: typeof fetch; sleepImpl?: (ms: number) => Promise<void> } = {},
   ) {
     this.source = source;
   }
@@ -225,6 +232,7 @@ export class CodeBuddyFacade {
       headers: makeHeaders(creds),
       body: requestBody,
       fetchImpl: this.opts.fetchImpl,
+      sleepImpl: this.opts.sleepImpl,
       onUnauthorized: process.env.CODEBUDDY_AUTO_REFRESH === "0"
         ? undefined
         : async () => {
@@ -290,9 +298,12 @@ export class CodeBuddyFacade {
         if (reauthStale) return jsonError(401, "请登录 CodeBuddy CN", "credentials_not_ready");
         return jsonError(401, `CodeBuddy 鉴权失败，请重新登录或更新凭证：${err.message}`, err.code);
       }
-      if (resp.status === 429) return jsonError(429, err.message, err.code);
+      if (resp.status === 429) {
+        const retryAfter = retryAfterSeconds(err.resetAt);
+        return jsonError(429, err.message, err.code, retryAfter === null ? undefined : { "Retry-After": String(retryAfter) });
+      }
       if (resp.status >= 400 && resp.status < 500) return jsonError(resp.status, err.message, err.code);
-      return jsonError(502, err.message, err.code);
+      return jsonError(502, err.message || `upstream error ${resp.status}`, err.code);
     }
 
     if (wantStream) {
