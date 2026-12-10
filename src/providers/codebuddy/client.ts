@@ -1,5 +1,6 @@
-// 传输层：头集合、gzip、401 刷新重试 — 对应 RFC-0001 §5.2/§5.7/§5.9
+// 传输层：头集合、gzip、401 刷新重试、5xx 重发 — 对应 RFC-0001 §5.2/§5.7/§5.9
 import { gzipSync } from "node:zlib";
+import { serviceLogger } from "../../shared/log";
 import { dumpUpstream, traceUpstream } from "../../shared/trace";
 import type { Credentials, ProductConfig } from "./types";
 
@@ -99,6 +100,20 @@ export async function fetchQueueStatus(opts: {
   };
 }
 
+// 5xx 重发策略：首次之外再重发 2 次，500ms 起指数退避（上限 5s）+ 0–200ms jitter。
+// 仅网关/代理侧失败（520 实测空 body、毫秒级返回；502/503 为网关拒绝）——
+// 请求大概率未进入模型执行。500/504 不重发：模型可能已执行，避免重复消耗配额。
+const RESEND_STATUS = new Set([502, 503, 520]);
+const RESEND_MAX_ATTEMPTS = 3;
+const RESEND_BASE_DELAY_MS = 500;
+const RESEND_MAX_DELAY_MS = 5000;
+const RESEND_JITTER_MS = 200;
+
+function resendDelayMs(attempt: number): number {
+  const exponential = Math.min(RESEND_BASE_DELAY_MS * 2 ** Math.max(0, attempt - 1), RESEND_MAX_DELAY_MS);
+  return exponential + Math.floor(Math.random() * (RESEND_JITTER_MS + 1));
+}
+
 export async function postChat(opts: {
   url: string;
   headers: Record<string, string>;
@@ -107,6 +122,8 @@ export async function postChat(opts: {
   onUnauthorized?: () => Promise<Record<string, string> | null>;
   /** 收到 6020 排队中时调用；返回 true 表示已等待并允许重试一次 */
   onQueue?: (peek: any) => Promise<boolean>;
+  /** 5xx 重发的等待实现；测试注入以消除真实等待 */
+  sleepImpl?: (ms: number) => Promise<void>;
 }): Promise<Response> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   dumpUpstream("codebuddy", opts.url, opts.body);
@@ -127,18 +144,30 @@ export async function postChat(opts: {
       resp = await send(headers);
     }
   }
-  if (opts.onQueue && resp.ok) {
+  // 排队 6020：首次返回与 5xx 重发后的终态共用同一段等待；
+  // 排队重发若再次 5xx，由下面的重发循环接手。
+  const handleQueue = async (): Promise<void> => {
+    if (!opts.onQueue || !resp.ok) return;
     const ct = resp.headers.get("content-type") ?? "";
-    if (ct.includes("application/json")) {
-      const peek = await resp.clone().json().catch(() => null);
-      if (peek?.code === 6020) {
-        const retry = await opts.onQueue(peek);
-        if (retry) {
-          resp = await send(headers);
-        }
-      }
-    }
+    if (!ct.includes("application/json")) return;
+    const peek = await resp.clone().json().catch(() => null);
+    if (peek?.code !== 6020) return;
+    const retry = await opts.onQueue(peek);
+    if (retry) resp = await send(headers);
+  };
+  await handleQueue();
+  // 5xx 重发：网关/代理错误说明请求大概率未进入模型执行，重发安全；
+  // 4xx 与 200 帧内错误不在此列。
+  for (let attempt = 1; RESEND_STATUS.has(resp.status) && attempt < RESEND_MAX_ATTEMPTS; attempt++) {
+    const delay = resendDelayMs(attempt);
+    serviceLogger.warn(
+      `[codebuddy] 重试 class=server attempt=${attempt}/${RESEND_MAX_ATTEMPTS - 1} delay=${delay}ms status=${resp.status}`,
+    );
+    await (opts.sleepImpl ?? sleep)(delay);
+    resp = await send(headers);
   }
+  // 5xx 重发后可能转为 200+6020：补跑一次排队等待，避免 6020 被上层当作错误上抛。
+  await handleQueue();
   return resp;
 }
 
@@ -186,6 +215,8 @@ export interface UpstreamError {
   status: number;
   message: string;
   code?: number;
+  /** 429 配额耗尽时的重置时刻（epoch 秒）；其它错误为 undefined */
+  resetAt?: number;
 }
 
 export async function readUpstreamError(resp: Response): Promise<UpstreamError> {
@@ -201,5 +232,10 @@ export async function readUpstreamError(resp: Response): Promise<UpstreamError> 
     // ignore
   }
   const message = body?.displayMsg?.en ?? body?.msg ?? body?.message ?? `upstream ${resp.status}`;
-  return { status: resp.status, message, code: body?.code ?? body?.error?.code };
+  return {
+    status: resp.status,
+    message,
+    code: body?.code ?? body?.error?.code,
+    resetAt: typeof body?.resetAt === "number" ? body.resetAt : undefined,
+  };
 }
