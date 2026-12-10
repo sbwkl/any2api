@@ -101,7 +101,9 @@ export async function fetchQueueStatus(opts: {
 }
 
 // 5xx 重发策略：首次之外再重发 2 次，500ms 起指数退避（上限 5s）+ 0–200ms jitter。
-const RESEND_STATUS = new Set([500, 502, 503, 504, 520]);
+// 仅网关/代理侧失败（520 实测空 body、毫秒级返回；502/503 为网关拒绝）——
+// 请求大概率未进入模型执行。500/504 不重发：模型可能已执行，避免重复消耗配额。
+const RESEND_STATUS = new Set([502, 503, 520]);
 const RESEND_MAX_ATTEMPTS = 3;
 const RESEND_BASE_DELAY_MS = 500;
 const RESEND_MAX_DELAY_MS = 5000;
@@ -142,19 +144,19 @@ export async function postChat(opts: {
       resp = await send(headers);
     }
   }
-  if (opts.onQueue && resp.ok) {
+  // 排队 6020：首次返回与 5xx 重发后的终态共用同一段等待；
+  // 排队重发若再次 5xx，由下面的重发循环接手。
+  const handleQueue = async (): Promise<void> => {
+    if (!opts.onQueue || !resp.ok) return;
     const ct = resp.headers.get("content-type") ?? "";
-    if (ct.includes("application/json")) {
-      const peek = await resp.clone().json().catch(() => null);
-      if (peek?.code === 6020) {
-        const retry = await opts.onQueue(peek);
-        if (retry) {
-          resp = await send(headers);
-        }
-      }
-    }
-  }
-  // 5xx 重发：网关/代理错误（实测 520 空 body、毫秒级返回）说明请求未进入模型执行，重发安全；
+    if (!ct.includes("application/json")) return;
+    const peek = await resp.clone().json().catch(() => null);
+    if (peek?.code !== 6020) return;
+    const retry = await opts.onQueue(peek);
+    if (retry) resp = await send(headers);
+  };
+  await handleQueue();
+  // 5xx 重发：网关/代理错误说明请求大概率未进入模型执行，重发安全；
   // 4xx 与 200 帧内错误不在此列。
   for (let attempt = 1; RESEND_STATUS.has(resp.status) && attempt < RESEND_MAX_ATTEMPTS; attempt++) {
     const delay = resendDelayMs(attempt);
@@ -164,6 +166,8 @@ export async function postChat(opts: {
     await (opts.sleepImpl ?? sleep)(delay);
     resp = await send(headers);
   }
+  // 5xx 重发后可能转为 200+6020：补跑一次排队等待，避免 6020 被上层当作错误上抛。
+  await handleQueue();
   return resp;
 }
 

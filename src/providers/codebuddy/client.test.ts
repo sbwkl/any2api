@@ -245,4 +245,45 @@ describe("client", () => {
     expect(resp.status).toBe(429);
     expect(calls).toBe(1);
   });
+
+  test("postChat does not resend 500/504 (model may have run)", async () => {
+    for (const status of [500, 504]) {
+      let calls = 0;
+      const fetchImpl = (async () => {
+        calls++;
+        return new Response("", { status });
+      }) as unknown as typeof fetch;
+      const resp = await postChat({
+        url: "https://example.test/v2/chat/completions",
+        headers: {},
+        body: { model: "m" },
+        fetchImpl,
+        sleepImpl: async () => { throw new Error("should not wait"); },
+      });
+      expect(resp.status).toBe(status);
+      expect(calls).toBe(1);
+    }
+  });
+
+  test("postChat runs the queue wait when a 5xx resend turns into 6020", async () => {
+    let calls = 0;
+    let queued = 0;
+    const fetchImpl = (async () => {
+      calls++;
+      if (calls === 1) return new Response("", { status: 520 });
+      if (calls === 2) return Response.json({ code: 6020, data: { retry_after: 0 } });
+      return new Response("data: {}\n\n", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    const resp = await postChat({
+      url: "https://example.test/v2/chat/completions",
+      headers: {},
+      body: { model: "m" },
+      fetchImpl,
+      sleepImpl: async () => {},
+      onQueue: async () => { queued++; return true; },
+    });
+    expect(resp.status).toBe(200);
+    expect(calls).toBe(3);
+    expect(queued).toBe(1);
+  });
 });
