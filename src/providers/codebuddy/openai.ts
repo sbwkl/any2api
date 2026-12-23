@@ -9,6 +9,7 @@ import { applyPromptCacheControl } from "../../shared/cache";
 import { errorTypeForStatus } from "../../shared/errors";
 import type { CredentialSource } from "./credentials";
 import type { Credentials, ProductConfig, Profile } from "./types";
+import type { DeviceTokenProvider } from "./turing";
 
 const PROFILES = new Set<Profile>(["chat", "ask", "craft"]);
 
@@ -17,6 +18,15 @@ function jsonError(status: number, message: string, code?: any): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+// 10081 = IP 访问受限：对齐 IDE 行为（提示管理员/登出），代理侧不重试、不刷 token。
+function ipRestricted(): Response {
+  return jsonError(
+    403,
+    "CodeBuddy 上游拒绝：IP 访问受限（可能需要企业 IP 白名单，或当前网络被风控拦截）。请更换网络或联系管理员。",
+    10081,
+  );
 }
 
 export class CodeBuddyFacade {
@@ -28,9 +38,26 @@ export class CodeBuddyFacade {
   constructor(
     private config: ProductConfig,
     source: CredentialSource,
-    private opts: { deviceToken?: string; fetchImpl?: typeof fetch } = {},
+    private opts: {
+      /** 静态设备令牌（env 注入/调试用）；与 deviceTokenProvider 互斥优先于 provider。 */
+      deviceToken?: string;
+      /** 动态设备令牌 provider（TuringShield）；企业账号/非官方 endpoint 不注入。 */
+      deviceTokenProvider?: DeviceTokenProvider;
+      fetchImpl?: typeof fetch;
+    } = {},
   ) {
     this.source = source;
+  }
+
+  /** 解析本次请求应注入的设备令牌：静态 token 优先；否则按账号/endpoint 门控后向 provider 取。 */
+  private async resolveDeviceToken(creds: Credentials, waitMs: number): Promise<string | undefined> {
+    if (this.opts.deviceToken) return this.opts.deviceToken;
+    if (!this.opts.deviceTokenProvider) return undefined;
+    // 企业账号走 IP 白名单，IDE 不注入设备令牌。
+    if (creds.enterpriseId) return undefined;
+    const provider = this.opts.deviceTokenProvider;
+    const headers = await provider.headers({ waitMs });
+    return headers["X-Device-Token"];
   }
 
   // 当前凭证：按请求从凭证源读取；凭证未就绪时为 null。
@@ -199,7 +226,9 @@ export class CodeBuddyFacade {
       maxCompletionTokens: typeof body.max_completion_tokens === "number" ? body.max_completion_tokens : undefined,
     });
 
-    const makeHeaders = (creds: Credentials) => buildHeaders({
+    // 设备令牌按当前凭证门控（企业账号/非官方 endpoint 不注入）；发起前解析一次并复用。
+    const deviceToken = await this.resolveDeviceToken(creds, 3000);
+    const makeHeaders = (creds: Credentials, dt: string | undefined = deviceToken) => buildHeaders({
       credentials: creds,
       config: this.config,
       agentIntent: profile,
@@ -208,7 +237,7 @@ export class CodeBuddyFacade {
       requestId,
       messageId,
       traceId,
-      deviceToken: this.opts.deviceToken,
+      deviceToken: dt,
     });
 
     const url = `${this.config.endpoint}/v2/chat/completions`;
@@ -276,8 +305,11 @@ export class CodeBuddyFacade {
       pendingAdopt = null;
     }
 
+    // 上游业务错误码（可能以 200/JSON 形式返回）：排队/额度/风控/IP 受限。
+    // 10081 = IP 访问受限（IDE 收到即登出；此处不重试、不刷 token，避免放大触发）。
     if (resp.ok && (resp.headers.get("content-type") ?? "").includes("application/json")) {
       const peek = await resp.clone().json().catch(() => null);
+      if (peek?.code === 10081) return ipRestricted();
       if (peek?.code === 6020) return jsonError(429, "queue wait timeout", 6020);
       if (peek?.code === 6021) return jsonError(429, peek.msg ?? "queue full", 6021);
       if (peek?.code === 6022) return jsonError(429, peek.msg ?? "user limit", 6022);
@@ -286,6 +318,7 @@ export class CodeBuddyFacade {
 
     if (!resp.ok) {
       const err = await readUpstreamError(resp);
+      if (err.code === 10081) return ipRestricted();
       if (resp.status === 401) {
         if (reauthStale) return jsonError(401, "请登录 CodeBuddy CN", "credentials_not_ready");
         return jsonError(401, `CodeBuddy 鉴权失败，请重新登录或更新凭证：${err.message}`, err.code);

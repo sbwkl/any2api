@@ -6,6 +6,8 @@ import { loadProductConfig } from "./config";
 import { defaultCredentialSource, type CredentialSource } from "./credentials";
 import { CodeBuddyFacade } from "./openai";
 import { MsgCenterPoller } from "./msgcenter";
+import { createTuringProvider, noopDeviceTokenProvider, resolveDeviceTokenMode, isOfficialEndpoint, type DeviceTokenProvider } from "./turing";
+import { DEFAULT_GENIE_HOME } from "./config";
 import type { Profile } from "./types";
 import { serviceLogger } from "../../shared/log";
 
@@ -29,8 +31,26 @@ export function createCodebuddyProvider(deps: CodebuddyProviderDeps = {}): Provi
       const credentials = source.get();
       // loadProductConfig 不依赖凭证：无 uid 时走本地/回退模型目录。
       const config = loadProductConfig(credentials?.uid);
+
+      // 设备风险令牌（TuringShield）：对齐 5.x 风控链路。非官方 endpoint / 关闭模式时退化。
+      const deviceMode = resolveDeviceTokenMode();
+      const genieHome = process.env.CODEBUDDY_GENIE_HOME ?? DEFAULT_GENIE_HOME;
+      let deviceTokenProvider: DeviceTokenProvider | undefined;
+      if (deviceMode === "auto" && isOfficialEndpoint(config.endpoint)) {
+        deviceTokenProvider = createTuringProvider({
+          genieHome,
+          endpoint: config.endpoint,
+          productName: config.productName,
+          productVersion: config.version,
+        });
+        deviceTokenProvider.ready().catch(() => {});
+      } else if (deviceMode === "auto") {
+        serviceLogger.log(`[codebuddy] 设备令牌：非官方 endpoint（${config.endpoint}），不注入`);
+      }
+
       const facade = new CodeBuddyFacade(config, source, {
         deviceToken: process.env.CODEBUDDY_DEVICE_TOKEN || undefined,
+        deviceTokenProvider: deviceTokenProvider ?? (deviceMode === "off" ? noopDeviceTokenProvider() : undefined),
         fetchImpl: deps.fetchImpl,
       });
 
@@ -40,6 +60,7 @@ export function createCodebuddyProvider(deps: CodebuddyProviderDeps = {}): Provi
         serviceLogger.log("[codebuddy] 凭证未就绪：已挂载，等待登录后按需回源");
       }
       serviceLogger.log(`[codebuddy] 模型池: ${config.models.map((m) => m.id).join(", ")}`);
+      serviceLogger.log(`[codebuddy] 设备令牌模式: ${deviceMode}${deviceTokenProvider ? "（TuringShield 已挂载）" : "（未启用）"}`);
       serviceLogger.log(`[codebuddy] 提示词: ${config.prompts.length} 个，agent: ${config.agents.map((a) => a.name).join(", ") || "(无)"}`);
 
       if (process.env.CODEBUDDY_MSG_CENTER === "1") {

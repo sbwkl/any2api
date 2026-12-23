@@ -83,7 +83,11 @@ bun src/index.ts
 | `CODEBUDDY_MSG_CENTER` | `0` | codebuddy 是否开启消息中心 30s 轮询（`1` 开启） |
 | `CODEBUDDY_QUEUE_TIMEOUT_MS` | `120000` | codebuddy 排队等待上限（ms） |
 | `CODEBUDDY_TOKEN` / `CODEBUDDY_UID` | 从 Keychain 提取 | codebuddy 凭证兜底（可配 `CODEBUDDY_REFRESH_TOKEN`） |
-| `CODEBUDDY_DEVICE_TOKEN` | 空 | codebuddy 可选的 TuringShield 设备令牌 |
+| `CODEBUDDY_DEVICE_TOKEN` | 空 | codebuddy 固定 TuringShield 设备令牌（注入 `X-Device-Token`；设了即按 env 模式） |
+| `CODEBUDDY_DEVICE_TOKEN_MODE` | `auto` | 设备令牌模式：`auto`（官方 endpoint 自动取 TuringShield token）/ `env`（仅用 `CODEBUDDY_DEVICE_TOKEN`）/ `off`（不注入） |
+| `CODEBUDDY_ENTERPRISE_ID` | 从 Keychain 提取 | 企业账号 id；有值则不注入设备令牌（走 IP 白名单） |
+| `CODEBUDDY_HEADER_FIDELITY` | `1` | 是否发 5.x 拟真头（`X-Agent-Purpose`/tracing/`X-Private-Data` 等）；`0` 回退旧头集合 |
+| `CODEBUDDY_IDE_VERSION` | 自动 | 覆盖 `X-IDE-Version`（缺省取 `product.json.genieVersion`） |
 | `CODEBUDDY_GENIE_HOME` | 本机 CodeBuddy 安装路径 | codebuddy 产品配置/提示词来源 |
 | `CODEBUDDY_STATE_DB` | CodeBuddy 的 `state.vscdb` | 凭证与云端产品缓存来源（测试或自定义路径） |
 | `CODEBUDDY_PRODUCT_CACHE` | `1` | codebuddy 是否读取云端产品缓存（`0` 关闭，回退 product.json） |
