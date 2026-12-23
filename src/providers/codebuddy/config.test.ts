@@ -119,6 +119,44 @@ describe("config", () => {
     }
   });
 
+  test("loadProductConfig reads ideVersion (genieVersion) and harnessVersion", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cb-ver-"));
+    try {
+      writeFileSync(join(dir, "product.json"), JSON.stringify({
+        endpoint: "https://copilot.tencent.com", genieVersion: "5.1.0", models: [], agents: [], prompts: [],
+      }));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "3.10.0" }));
+      mkdirSync(join(dir, "harness", "node_modules", "@tencent-ai", "agent-harness"), { recursive: true });
+      writeFileSync(
+        join(dir, "harness", "node_modules", "@tencent-ai", "agent-harness", "package.json"),
+        JSON.stringify({ name: "@tencent-ai/agent-harness", version: "0.2.0-snapshot" }),
+      );
+      process.env.CODEBUDDY_GENIE_HOME = dir;
+      process.env.CODEBUDDY_STATE_DB = join(dir, "missing.vscdb");
+      const cfg = loadProductConfig();
+      expect(cfg.version).toBe("3.10.0");
+      expect(cfg.ideVersion).toBe("5.1.0");
+      expect(cfg.harnessVersion).toBe("0.2.0-snapshot");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadProductConfig falls back ideVersion to package version when genieVersion absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cb-ver2-"));
+    try {
+      writeFileSync(join(dir, "product.json"), JSON.stringify({ endpoint: "https://copilot.tencent.com", models: [], agents: [], prompts: [] }));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "4.0.0" }));
+      process.env.CODEBUDDY_GENIE_HOME = dir;
+      process.env.CODEBUDDY_STATE_DB = join(dir, "missing.vscdb");
+      const cfg = loadProductConfig();
+      expect(cfg.ideVersion).toBe("4.0.0");
+      expect(cfg.harnessVersion).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("resolveModel returns undefined for unknown models", () => {
     const models = [{ id: "hy4flash-free", name: "Hy4 flash" }];
     expect(resolveModel(models, "hy4flash-free")?.id).toBe("hy4flash-free");
@@ -130,9 +168,11 @@ describe("config", () => {
     process.env.CODEBUDDY_TOKEN = "tok";
     process.env.CODEBUDDY_UID = "u1";
     process.env.CODEBUDDY_REFRESH_TOKEN = "ref";
+    process.env.CODEBUDDY_ENTERPRISE_ID = "ent-9";
     const creds = loadCredentials();
     expect(creds.accessToken).toBe("tok");
     expect(creds.uid).toBe("u1");
     expect(creds.source).toBe("env");
+    expect(creds.enterpriseId).toBe("ent-9");
   });
 });

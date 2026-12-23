@@ -44,6 +44,7 @@ function fromSessionJson(raw: string): Credentials | null {
       refreshToken: auth.refreshToken ?? o.refreshToken,
       uid,
       domain: auth.domain ?? o.domain,
+      enterpriseId: account.enterpriseId ?? o.enterpriseId ?? undefined,
       expiresAt: auth.expiresAt ?? o.expiresAt,
       source: "session-json",
     };
@@ -74,12 +75,14 @@ function extractSessionFields(plaintext: string): Credentials | null {
   if (!raw) return null;
   const refreshToken = values(plaintext, "refreshToken")[0];
   const domain = values(plaintext, "domain").find((d) => d.includes("."));
+  const enterpriseId = values(plaintext, "enterpriseId").find((v) => v.trim()) || undefined;
   const exp = [...plaintext.matchAll(/"expiresAt":(\d+)/g)].map((m) => Number(m[1]));
   return {
     accessToken: raw,
     refreshToken,
     uid,
     domain,
+    enterpriseId,
     expiresAt: exp.length ? Math.max(...exp) : undefined,
     source: "keychain",
   };
@@ -128,6 +131,7 @@ export function loadCredentials(): Credentials {
       refreshToken: process.env.CODEBUDDY_REFRESH_TOKEN,
       uid,
       domain: process.env.CODEBUDDY_DOMAIN,
+      enterpriseId: process.env.CODEBUDDY_ENTERPRISE_ID,
       source: "env",
     };
   }
@@ -241,6 +245,19 @@ function mapCloudAgents(rawAgents: any[]): AgentEntry[] {
     }));
 }
 
+// 读取客户端 IDE 版本（product.json.genieVersion，如 5.1.0）。取不到返回 undefined，不臆造。
+function readIdeVersion(raw: any): string | undefined {
+  const v = raw?.genieVersion;
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+// 读取内置 agent-harness 版本（用于 User-Agent 的 Agent/CBC 段）。取不到返回 undefined。
+function readHarnessVersion(home: string): string | undefined {
+  const pkg = readJson(`${home}/harness/node_modules/@tencent-ai/agent-harness/package.json`);
+  const v = pkg?.version;
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
 export function loadProductConfig(uid?: string): ProductConfig {
   const home = process.env.CODEBUDDY_GENIE_HOME ?? DEFAULT_GENIE_HOME;
   const raw = readJson(`${home}/product.json`);
@@ -277,6 +294,8 @@ export function loadProductConfig(uid?: string): ProductConfig {
       platform: "CodeBuddyIDE",
       deploymentType: "SaaS",
       version: pkg?.version ?? "0.0.0",
+      ideVersion: readIdeVersion(raw) ?? pkg?.version ?? undefined,
+      harnessVersion: readHarnessVersion(home),
       models: models.length ? models : FALLBACK_MODELS.slice(),
       agents,
       prompts,
@@ -288,6 +307,8 @@ export function loadProductConfig(uid?: string): ProductConfig {
     platform: raw.platform ?? "CodeBuddyIDE",
     deploymentType: raw.deploymentType ?? "SaaS",
     version: pkg?.version ?? "0.0.0",
+    ideVersion: readIdeVersion(raw) ?? pkg?.version ?? undefined,
+    harnessVersion: readHarnessVersion(home),
     models: models.length ? models : localModels,
     agents,
     prompts,

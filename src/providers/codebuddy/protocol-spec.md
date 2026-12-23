@@ -1,7 +1,9 @@
-# CodeBuddy CN 协议规格（genie 3.10.0）
+# CodeBuddy CN 协议规格（genie 5.1.0 / 兼容 3.10.0 起的旧客户端）
 
-> 证据基线：2026-11-20，本机 CodeBuddy CN（`coding-copilot` 3.10.0，Electron 1.106.1），
-> 扩展 bundle 静态还原 + 本机日志 + 代理实测（真实请求成功）。
+> 证据基线：2026-11-20（旧，3.10.0）；2026-12-23 复核并升级到本机 CodeBuddy CN 5.1.0
+> （`coding-copilot` 5.1.0，含内置 `@tencent/turing-shield-sdk` 1.6.3 / 原生库 2.81.5，
+> `@tencent-ai/agent-harness` 0.2.0-snapshot）。扩展 bundle 静态还原 + 本机日志 + 代理实测
+> （真实请求成功）。
 > 标注：`【已知】` 有实测/代码证据；`【待验证】` 尚未确认；`【决策】` 本实现的选择。
 > 本文是 codebuddy provider 的逐字规格；实现与本文冲突时，以实测为准并回写本文。
 
@@ -90,10 +92,34 @@ X-Domain: <domain>
 
 ### 2.4 设备令牌（TuringShield）
 
-- 非企业账号会调用 `@tencent/turing-shield-sdk` 的 `fetchRiskDetect(true, false)`，把结果放入
-  `X-Device-Token`（失败时 `X-Device-Token-Error`）。
-- 【已知】本代理未带该头，实测 `/v2/chat/completions` 仍返回 200；因此首版不强制。
-- 【决策】支持 `CODEBUDDY_DEVICE_TOKEN` 环境变量注入；不尝试复刻/伪造 TuringShield。
+> 详见下方 §2.5（5.x 起为核心风控机制）。旧结论「不带该头仍 200」仅适用于 3.10.0 时段与当前账号，
+> 5.x 起需对齐注入；本代理已实现（`turing.ts`）。
+
+## 2.5 设备风险令牌（TuringShield，5.x 新增）
+
+> 【已知】2026-12-23 复核：新版把「设备风险令牌」纳入模型请求链路。证据：
+> 扩展 bundle `TuringShieldServiceImpl`（`initialize({channelId})` + `fetchRiskDetect(true,true)`）；
+> 本机日志 `[TuringShieldService] SDK initialized, channelId=109137`；
+> 以及 `[PassthroughPrefixSync] ...CODEBUDDY_PASSTHROUGH_HEADER_PREFIXES=x-device-token`
+> （IDE 明确把 `x-device-token` 透传给内置 harness）。
+
+- SDK：扩展自带 `native/turing-shield`（`@tencent/turing-shield-sdk` 1.6.3，darwin/win32 预编译；
+  原生库 2.81.5）。无 Linux 预编译。
+- 初始化：`channelId` 国内 SaaS=**109137**、海外（codebuddy.ai）=**400101**；
+  `productName`、`productVersion`、`enableKeyChainStorage:false`。
+- 取值：`fetchRiskDetect(true, true)` → `{ token, length }`，token 形如 `v3:...`（约 1KB）。
+- 注入头：`X-Device-Token: <token>`；失败时可发 `X-Device-Token-Error`（客户端行为，代理可省略）。
+- 刷新：IDE 侧缓存约 **300s** 刷新；企业账号**跳过**（走 IP 白名单）；仅对**官方 endpoint** 注入。
+- 【决策】本代理 `src/providers/codebuddy/turing.ts` 复刻该行为：
+  官方 endpoint 才注入；企业账号（`credentials.enterpriseId`）跳过；`CODEBUDDY_DEVICE_TOKEN`
+  固定注入；`CODEBUDDY_DEVICE_TOKEN_MODE=auto|off|env` 控制；取不到则退化为不带头、**不阻断主流程**。
+
+### 2.5.1 风控相关错误码
+
+- `10081`【已知】：IP 访问受限（IDE 收到即登出，提示“IP Access Restricted…联系企业管理员”）。
+  代理归一为 **403**，不自动重试、不刷 token（避免放大触发）。
+- 【待验证】其它“风控/无设备令牌”类拦截的精确 code：本机账号/时段未复现（现网全 200），
+  待补触发样本后追加精确识别。
 
 ## 3. 请求头集合（实测/代码确认）
 
@@ -122,7 +148,14 @@ X-Domain: <domain>
 | `X-Device-Token` | `<token>` | 可选 |
 | `X-Agent-Type` / `X-Root-Request-ID` / `X-Parent-Conversation-ID` | 子 agent 才用 | 顶层不发 |
 | `X-Session-ID` | 补全路径用 | agent 路径不发 |
-| `X-Private-Data` | 非国内端点 | 本端点不发 |
+| `X-Private-Data` | `true`（内置模型默认；自定义/selfhosted 删除） | 5.x 新增；本代理默认发 `true` |
+| `X-Agent-Purpose` | `conversation` 等（按场景） | 5.x 新增 |
+| `X-Agent-Runtime` | `local-agent`/`cloud-agent`/`agent-agent` | 5.x 新增 |
+| `X-Agent-Core` | `agent-cli` | 5.x 新增 |
+| `X-Agent-Type` | `main`/`subagent`/`auxiliary`/`compaction`/`team` | 5.x 新增 |
+| `X-Feature-Module` | 由 ideType/ideName 推导 | 5.x 新增（本代理暂未发，待验证） |
+| `traceparent` / `b3` / `X-B3-TraceId` / `X-B3-SpanId` / `X-B3-Sampled` | OTel/W3C tracing | 5.x 新增；本代理按 X-Trace-ID 派生 |
+| `X-Request-Trace-Id` | 每请求 uuid | 5.x 扩展拦截器注入；本代理用 messageId |
 
 `X-IDE-Type`、`X-IDE-Name`、`X-IDE-Version`、`X-Product-Version` 由 `CustomHeadersHttpProxyInterceptor` 注入；
 `X-Request-Trace-Id` 是另一个每请求 uuid（axios 拦截器），与 `X-Trace-ID` 不同。
@@ -232,14 +265,18 @@ data: [DONE]
 - [x] `X-Agent-Intent` + `X-Model-ID`
 - [x] 32hex ID 格式与会话复用
 - [x] craft/ask 系统提示词信封
-- [ ] `X-Device-Token`（实测可省略；可选注入）
+- [x] `X-Device-Token`（5.x：默认注入 TuringShield token；企业/非官方 endpoint 跳过）
+- [x] 5.x 场景头 `X-Agent-Purpose/Runtime/Core/Type` + `X-Private-Data` + tracing 段
+- [x] 真实 `X-IDE-Version`（genieVersion）与三段式 `User-Agent`
+- [ ] `X-Feature-Module` 精确取值（待验证）
 - [ ] TLS/JA3 指纹（Bun vs Electron，残余）
 - [ ] 遥测/消息中心轮询（首版未做）
 
 ## 11. 未决问题
 
 1. ~~模型目录（23 个）的真实下发接口~~：已从本机 `cloud_product_config_cache` 读取（24 个）；云端独立 HTTP 列表端点仍未发现。
-2. `X-Device-Token` 的生成与是否长期必需；TuringShield 原生 SDK 无法在 Bun 直接复用。
+2. ~~`X-Device-Token` 的生成~~：已用扩展自带 `native/turing-shield` 在 Bun 下验证可产出 token；
+   是否对所有账号成为硬门槛仍【待验证】（本机当前非硬门槛）。
 3. `ResultPresentationPrompt` / `ToolResultPresentationPrompt` / `AgentsArtifactsPrompt` 的取值。
 4. 请求头完整顺序与 `X-Request-Trace-Id` 的关系（HTTP/2 hpack 层不可见）。
 5. 多账号/企业账号的差异化头（`X-Enterprise-Id` 等）。

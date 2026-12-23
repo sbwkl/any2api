@@ -42,9 +42,10 @@ describe("client", () => {
     expect(h["X-Env-ID"]).toBe("production");
     expect(h["X-IDE-Type"]).toBe("CodeBuddyIDE");
     expect(h["X-IDE-Name"]).toBe("CodeBuddyIDE");
-    expect(h["X-IDE-Version"]).toBe("1.106.1");
+    // 未配置 ideVersion 时回退扩展 version（不再是写死的 1.106.1）
+    expect(h["X-IDE-Version"]).toBe("3.10.0");
     expect(h["X-Product-Version"]).toBe("3.10.0");
-    expect(h["User-Agent"]).toBe("CodeBuddy/3.10.0");
+    expect(h["User-Agent"]).toBe("CodeBuddyIDE/3.10.0 CodeBuddy/3.10.0");
     expect(h["X-Trace-ID"]).toBe("t1");
     expect(h["X-Request-ID"]).toBe("r1");
     expect(h["X-Conversation-ID"]).toBe("c1");
@@ -54,6 +55,53 @@ describe("client", () => {
     expect(h["X-Model-ID"]).toBe("hy4flash-free");
     expect(h["X-Domain"]).toBe("www.codebuddy.cn");
     expect(h["X-Device-Token"]).toBeUndefined();
+  });
+
+  test("buildHeaders adds 5.x fidelity headers (scene/tracing/private-data)", () => {
+    const h = buildHeaders(ctx);
+    expect(h["X-Agent-Purpose"]).toBe("conversation");
+    expect(h["X-Agent-Runtime"]).toBe("local-agent");
+    expect(h["X-Agent-Core"]).toBe("agent-cli");
+    expect(h["X-Agent-Type"]).toBe("main");
+    expect(h["X-Private-Data"]).toBe("true");
+    // tracing 同源于 X-Trace-ID
+    expect(h["traceparent"]).toMatch(/^00-t1-[0-9a-f]{16}-01$/);
+    expect(h["X-B3-TraceId"]).toBe("t1");
+    expect(h["b3"].startsWith("t1-")).toBe(true);
+    expect(h["X-Request-Trace-Id"]).toBe("m1");
+  });
+
+  test("buildHeaders uses real ideVersion/harnessVersion and enterprise headers when present", () => {
+    const h = buildHeaders({
+      ...ctx,
+      config: { ...config, ideVersion: "5.1.0", harnessVersion: "0.2.0-snapshot" },
+      credentials: { ...credentials, enterpriseId: "ent-1" },
+    });
+    expect(h["X-IDE-Version"]).toBe("5.1.0");
+    expect(h["User-Agent"]).toBe("CodeBuddyIDE/5.1.0 CodeBuddy/3.10.0 Agent/CBC/0.2.0-snapshot");
+    expect(h["X-Enterprise-Id"]).toBe("ent-1");
+    expect(h["X-Tenant-Id"]).toBe("ent-1");
+  });
+
+  test("buildHeaders honors injected device token", () => {
+    const h = buildHeaders({ ...ctx, deviceToken: "v3:tok" });
+    expect(h["X-Device-Token"]).toBe("v3:tok");
+  });
+
+  test("CODEBUDDY_HEADER_FIDELITY=0 drops the new fidelity headers", () => {
+    const prev = process.env.CODEBUDDY_HEADER_FIDELITY;
+    process.env.CODEBUDDY_HEADER_FIDELITY = "0";
+    try {
+      const h = buildHeaders(ctx);
+      expect(h["X-Agent-Purpose"]).toBeUndefined();
+      expect(h["traceparent"]).toBeUndefined();
+      expect(h["X-Private-Data"]).toBeUndefined();
+      // 核心头仍在
+      expect(h["X-Model-ID"]).toBe("hy4flash-free");
+    } finally {
+      if (prev === undefined) delete process.env.CODEBUDDY_HEADER_FIDELITY;
+      else process.env.CODEBUDDY_HEADER_FIDELITY = prev;
+    }
   });
 
   test("gzipBody round-trips JSON", () => {

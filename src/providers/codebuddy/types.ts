@@ -6,6 +6,8 @@ export interface Credentials {
   domain?: string;
   expiresAt?: number;
   source: "keychain" | "env" | "session-json";
+  /** 企业账号 id；有值表示企业账号（走 IP 白名单，不注入设备令牌）。 */
+  enterpriseId?: string;
 }
 
 export interface ModelInfo {
@@ -41,7 +43,12 @@ export interface ProductConfig {
   productName: string;
   platform: string;
   deploymentType: string;
+  /** 扩展（coding-copilot）版本，如 5.1.0；对应旧字段 X-Product-Version。 */
   version: string;
+  /** 客户端 IDE 版本（product.json.genieVersion），如 5.1.0；对应 X-IDE-Version / UA 的 IDE 段。 */
+  ideVersion?: string;
+  /** 内置 agent-harness 版本；用于 User-Agent 的 Agent/CBC 段（取不到则省略）。 */
+  harnessVersion?: string;
   models: ModelInfo[];
   agents: AgentEntry[];
   prompts: PromptEntry[];

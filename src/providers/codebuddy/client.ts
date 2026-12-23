@@ -15,12 +15,31 @@ export interface HeaderContext {
   deviceToken?: string;
 }
 
-const IDE_VERSION = process.env.CODEBUDDY_IDE_VERSION ?? "1.106.1";
 const IDE_TYPE = process.env.CODEBUDDY_IDE_TYPE ?? "CodeBuddyIDE";
 const ENV_ID = process.env.CODEBUDDY_ENV_ID ?? "production";
 
+// 拟真头开关：CODEBUDDY_HEADER_FIDELITY=0 关闭新增的「新版客户端」拟真头（保留旧头集合，便于排障/回滚）。
+function headerFidelityEnabled(): boolean {
+  return process.env.CODEBUDDY_HEADER_FIDELITY !== "0";
+}
+
+// 从 32hex traceId 推导 16hex spanId（非 hex 也能稳定得到合法 hex，仅用于拟真 tracing）。
+function deriveSpanId(seed: string): string {
+  let hex = (seed || "").toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (hex.length >= 16) return hex.slice(0, 16);
+  while (hex.length < 16) hex += "0";
+  return hex;
+}
+
 export function buildHeaders(ctx: HeaderContext): Record<string, string> {
   const version = ctx.config.version || "3.10.0";
+  // X-IDE-Version 取真实 IDE 版本（genieVersion），缺失时回退扩展版本；env 可覆盖。
+  const ideVersion = process.env.CODEBUDDY_IDE_VERSION || ctx.config.ideVersion || version;
+  const harnessVersion = ctx.config.harnessVersion;
+  // UA 三段：CodeBuddyIDE/<ideVersion> CodeBuddy/<productVersion> [Agent/CBC/<harnessVersion>]
+  const userAgent = harnessVersion
+    ? `${IDE_TYPE}/${ideVersion} CodeBuddy/${version} Agent/CBC/${harnessVersion}`
+    : `${IDE_TYPE}/${ideVersion} CodeBuddy/${version}`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept": "text/event-stream",
@@ -30,9 +49,9 @@ export function buildHeaders(ctx: HeaderContext): Record<string, string> {
     "X-Env-ID": ENV_ID,
     "X-IDE-Type": IDE_TYPE,
     "X-IDE-Name": ctx.config.platform || "CodeBuddyIDE",
-    "X-IDE-Version": IDE_VERSION,
+    "X-IDE-Version": ideVersion,
     "X-Product-Version": version,
-    "User-Agent": `CodeBuddy/${version}`,
+    "User-Agent": userAgent,
     "X-Trace-ID": ctx.traceId,
     "X-Request-ID": ctx.requestId,
     "X-Conversation-ID": ctx.conversationId,
@@ -42,6 +61,30 @@ export function buildHeaders(ctx: HeaderContext): Record<string, string> {
     "X-Model-ID": ctx.modelId,
   };
   if (ctx.credentials.domain) headers["X-Domain"] = ctx.credentials.domain;
+  if (ctx.credentials.enterpriseId) {
+    headers["X-Enterprise-Id"] = ctx.credentials.enterpriseId;
+    headers["X-Tenant-Id"] = ctx.credentials.enterpriseId;
+  }
+
+  if (headerFidelityEnabled()) {
+    // 场景头（对齐新版 agent-harness 内置模型请求；本地交互式会话）
+    headers["X-Agent-Purpose"] = "conversation";
+    headers["X-Agent-Runtime"] = "local-agent";
+    headers["X-Agent-Core"] = "agent-cli";
+    headers["X-Agent-Type"] = "main";
+    // 内置模型默认声明「非私有化数据」；详见 protocol-spec §3。
+    headers["X-Private-Data"] = "true";
+    // OTel/W3C tracing（同源于 X-Trace-ID），对齐 IDE 的 traceparent/b3 注入。
+    const spanId = deriveSpanId(ctx.traceId + ctx.messageId);
+    headers["traceparent"] = `00-${ctx.traceId}-${spanId}-01`;
+    headers["b3"] = `${ctx.traceId}-${spanId}-1`;
+    headers["X-B3-TraceId"] = ctx.traceId;
+    headers["X-B3-ParentSpanId"] = spanId;
+    headers["X-B3-SpanId"] = spanId;
+    headers["X-B3-Sampled"] = "1";
+    headers["X-Request-Trace-Id"] = ctx.messageId;
+  }
+
   if (ctx.deviceToken) headers["X-Device-Token"] = ctx.deviceToken;
   return headers;
 }
