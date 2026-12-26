@@ -32,6 +32,16 @@ const USER_AGENT = process.env.PROXY_USER_AGENT ?? "opencode/126.11.2-2026111720
 const LANGUAGE = "en-us";
 const IDLE_TO_IDLE_MS = 120000; // 无请求 2 分钟后发 idle 收尾
 
+// codearts 上游网关有请求体上限（按发往上游的明文体积计）。实测边界正好是 10 MiB：
+// ≤10 MiB 通过，>10 MiB 被网关以 HTTP 200 SSE 内嵌错误帧 `InferHub.001001005.400: The request
+// param is invalid` 拒收——若不提前拦截，最终只会被聚合成误导性的「no choices in upstream SSE」。
+// 可用 CODEARTS_MAX_BODY_BYTES 覆盖（单测用小值）。
+const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+function maxUpstreamBodyBytes(): number {
+  const n = Number(process.env.CODEARTS_MAX_BODY_BYTES);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_BODY_BYTES;
+}
+
 function clientIp(): string {
   for (const list of Object.values(networkInterfaces())) {
     for (const ni of list ?? []) {
@@ -231,6 +241,18 @@ export class OpenAIFacade {
     if (wantStream !== true) {
       mapped.stream = true;
       mapped.stream_options = { include_usage: true };
+    }
+
+    // 上游请求体超限拦截：按发往上游的明文体积判断，超限直接返回明确的 413「请求过大」，
+    // 不再把上游网关的 InferHub.001001005（HTTP 200 SSE 错误帧）误报成 no choices in upstream SSE。
+    const outboundBytes = Buffer.byteLength(JSON.stringify(mapped));
+    const maxBodyBytes = maxUpstreamBodyBytes();
+    if (outboundBytes > maxBodyBytes) {
+      const mib = (n: number) => (n / 1048576).toFixed(2);
+      return jsonError(
+        413,
+        `request_too_large: 发往上游的请求体 ${mib(outboundBytes)} MiB（${outboundBytes} 字节）超过 codearts 上游上限 ${mib(maxBodyBytes)} MiB；请压缩/减少图片或裁剪上下文后重试`,
+      );
     }
 
     // 每次尝试都重签：created-time / X-Sdk-Date / Authorization 随时间失效。
