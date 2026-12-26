@@ -677,3 +677,32 @@ test("streaming surfaces a mid-stream failure without replaying after bytes", as
   await expect(resp.text()).rejects.toBeDefined();
   expect(calls).toBe(1);
 });
+test("oversized outbound body is rejected with 413 request_too_large and never hits upstream", async () => {
+  process.env.CODEARTS_MAX_BODY_BYTES = "64";
+  let called = 0;
+  const { facade } = makeRecordingFacade(async () => {
+    called++;
+    return Response.json({});
+  });
+  const big = { model: "m", messages: [{ role: "user", content: "x".repeat(500) }] };
+  const resp = await facade.respond(big, { stream: false, sessionKey: "sSize" });
+  expect(resp.status).toBe(413);
+  const j: any = await resp.json();
+  expect(j.error.message).toContain("request_too_large");
+  expect(j.error.message).toContain("超过");
+  // 体积闸门命中：一次上游请求都不发
+  expect(called).toBe(0);
+});
+
+test("a body under the outbound limit still reaches upstream", async () => {
+  process.env.CODEARTS_MAX_BODY_BYTES = "100000";
+  let called = 0;
+  const { facade } = makeRecordingFacade(async () => {
+    called++;
+    return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  });
+  const resp = await facade.respond(body, { stream: false, sessionKey: "sSizeOk" });
+  // 已通过体积闸门到达上游；空 SSE 再被聚合成 502（而非 413）
+  expect(called).toBe(1);
+  expect(resp.status).toBe(502);
+});
