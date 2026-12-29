@@ -1,12 +1,22 @@
 // 凭证、模型目录与提示词加载 — 对应 RFC-0001 §5.2/§5.3/§5.7
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { pbkdf2Sync, createDecipheriv } from "node:crypto";
 import { Database } from "bun:sqlite";
+import { Environment } from "nunjucks";
 import type { Credentials, ModelInfo, ProductConfig, Profile, PromptEntry, AgentEntry } from "./types";
 
 export const DEFAULT_ENDPOINT = "https://copilot.tencent.com";
 export const DEFAULT_GENIE_HOME = "/Applications/CodeBuddy CN.app/Contents/Resources/app/extensions/genie";
+export const DEFAULT_DATA_HOME = `${homedir()}/Library/Application Support/CodeBuddyExtension/Data/Public`;
+
+function resolveDataHome(genieHome: string): string {
+  if (process.env.CODEBUDDY_DATA_HOME) return process.env.CODEBUDDY_DATA_HOME;
+  // 测试/自定义 genieHome 时不要把真实机器的新版数据混入临时环境。
+  if (genieHome !== DEFAULT_GENIE_HOME) return join(genieHome, ".data");
+  return DEFAULT_DATA_HOME;
+}
 
 const KEYCHAIN_SERVICE = "CodeBuddy CN Safe Storage";
 const STORAGE_KEY = `secret://{"extensionId":"tencent-cloud.coding-copilot","key":"planning-genie.new.accessTokencn"}`;
@@ -187,10 +197,38 @@ function mapModels(rawModels: any[], agents: AgentEntry[]): ModelInfo[] {
   return [...out.values()];
 }
 
-// 云端产品配置缓存（非密钥）：state.vscdb 的 Tencent-Cloud.coding-copilot 行，
-// cloud_product_config_cache 为 [{userId,data,ts}]，data 含 models/agents。
-function readCloudProductCache(dbPath: string, uid?: string): any | null {
-  if (process.env.CODEBUDDY_PRODUCT_CACHE === "0") return null;
+// 新版 CodeBuddy 的云端产品缓存（非密钥）优先读 CodeBuddyExtension/Data/Public/cloud-product-cache，
+// 旧版才回退 state.vscdb 的 Tencent-Cloud.coding-copilot.cloud_product_config_cache。
+function readLatestJson(dir: string): { path: string; data: any } | null {
+  if (!existsSync(dir)) return null;
+  try {
+    const candidates = readdirSync(dir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(dir, name);
+        return { path, mtimeMs: statSync(path).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const c of candidates) {
+      const data = readJson(c.path);
+      if (data) return { path: c.path, data };
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+function readCloudProductCacheFile(dataHome: string, uid?: string): any | null {
+  const latest = readLatestJson(join(dataHome, "cloud-product-cache"));
+  if (!latest) return null;
+  const payload = latest.data;
+  const scope = typeof payload?.scope === "string" ? payload.scope : "";
+  if (uid && scope && !scope.includes(uid)) return null;
+  return payload?.data ?? payload ?? null;
+}
+
+function readLegacyCloudProductCache(dbPath: string, uid?: string): any | null {
   if (!existsSync(dbPath)) return null;
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -208,6 +246,24 @@ function readCloudProductCache(dbPath: string, uid?: string): any | null {
   } finally {
     db.close();
   }
+}
+
+function readCloudProductCache(dbPath: string, uid: string | undefined, dataHome: string, harnessConfig: any | null): any | null {
+  if (process.env.CODEBUDDY_PRODUCT_CACHE === "0") return null;
+  const fresh = readCloudProductCacheFile(dataHome, uid);
+  if (fresh) return fresh;
+  // 5.1.1 已有 resolved product config 时忽略旧 vscdb 里的 5.1.0 遗留缓存；
+  // 仅当新版配置和云端缓存都不存在时才回退旧路径（兼容 5.1.0 及更早客户端）。
+  if (harnessConfig) return null;
+  return readLegacyCloudProductCache(dbPath, uid);
+}
+
+// 5.1.1 起扩展把 resolved product 写到 agent-harness/product/product-config-*.json；
+// 该文件包含 models/agents/prompts 与 productVersion/platformVersion，优先使用最新一份。
+function readHarnessProductConfig(dataHome: string): any | null {
+  const latest = readLatestJson(join(dataHome, "agent-harness", "product"));
+  const cfg = latest?.data?.configuration;
+  return cfg && typeof cfg === "object" ? cfg : null;
 }
 
 function mapCloudModels(rawModels: any[]): ModelInfo[] {
@@ -245,7 +301,8 @@ function mapCloudAgents(rawAgents: any[]): AgentEntry[] {
     }));
 }
 
-// 读取客户端 IDE 版本（product.json.genieVersion，如 5.1.0）。取不到返回 undefined，不臆造。
+// 读取客户端 IDE 版本（product.json.genieVersion，如 5.1.0）。
+// 5.1.1 的 genie 扩展 product.json 也移除了 genieVersion，因此缺失时回退 package.json/运行时配置。
 function readIdeVersion(raw: any): string | undefined {
   const v = raw?.genieVersion;
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
@@ -262,12 +319,16 @@ export function loadProductConfig(uid?: string): ProductConfig {
   const home = process.env.CODEBUDDY_GENIE_HOME ?? DEFAULT_GENIE_HOME;
   const raw = readJson(`${home}/product.json`);
   const pkg = readJson(`${home}/package.json`);
+  const dataHome = resolveDataHome(home);
   const dbPath = process.env.CODEBUDDY_STATE_DB
     ?? `${homedir()}/Library/Application Support/CodeBuddy CN/User/globalStorage/state.vscdb`;
-  const cloud = readCloudProductCache(dbPath, uid);
+  const harnessConfig = readHarnessProductConfig(dataHome);
+  const cloud = readCloudProductCache(dbPath, uid, dataHome, harnessConfig);
 
-  const localAgents: AgentEntry[] = Array.isArray(raw?.agents)
-    ? raw.agents.map((a: any) => ({
+  const sourceAgents = Array.isArray(harnessConfig?.agents) ? harnessConfig.agents : raw?.agents;
+  const sourcePrompts = Array.isArray(harnessConfig?.prompts) ? harnessConfig.prompts : raw?.prompts;
+  const localAgents: AgentEntry[] = Array.isArray(sourceAgents)
+    ? sourceAgents.map((a: any) => ({
         name: a.name,
         description: a.description,
         instructions: a.instructions,
@@ -275,17 +336,22 @@ export function loadProductConfig(uid?: string): ProductConfig {
         tools: Array.isArray(a.tools) ? a.tools : undefined,
       }))
     : [];
-  const prompts: PromptEntry[] = Array.isArray(raw?.prompts)
-    ? raw.prompts.filter((p: any) => typeof p?.template === "string").map((p: any) => ({
+  const prompts: PromptEntry[] = Array.isArray(sourcePrompts)
+    ? sourcePrompts.filter((p: any) => typeof p?.template === "string").map((p: any) => ({
         name: p.name,
         template: p.template,
         tags: Array.isArray(p.tags) ? p.tags : undefined,
       }))
     : [];
-  const localModels = mapModels(raw?.models, localAgents);
+  const localModels = mapModels(harnessConfig?.models ?? raw?.models, localAgents);
   const cloudModels = cloud?.models?.length ? mapCloudModels(cloud.models) : [];
   const models = cloudModels.length ? cloudModels : localModels;
-  const agents = cloud?.agents?.length ? mapCloudAgents(cloud.agents) : localAgents;
+  const cloudAgents = cloud?.agents?.length ? mapCloudAgents(cloud.agents) : [];
+  const agents = cloudAgents.length
+    ? Array.from(new Map([...localAgents, ...cloudAgents].map((a) => [a.name, a])).values())
+    : localAgents;
+  const version = harnessConfig?.productVersion ?? pkg?.version ?? "0.0.0";
+  const ideVersion = harnessConfig?.platformVersion ?? readIdeVersion(raw) ?? pkg?.version ?? undefined;
 
   if (!raw) {
     return {
@@ -293,8 +359,8 @@ export function loadProductConfig(uid?: string): ProductConfig {
       productName: "CodeBuddy",
       platform: "CodeBuddyIDE",
       deploymentType: "SaaS",
-      version: pkg?.version ?? "0.0.0",
-      ideVersion: readIdeVersion(raw) ?? pkg?.version ?? undefined,
+      version,
+      ideVersion,
       harnessVersion: readHarnessVersion(home),
       models: models.length ? models : FALLBACK_MODELS.slice(),
       agents,
@@ -306,8 +372,8 @@ export function loadProductConfig(uid?: string): ProductConfig {
     productName: raw.productName ?? "CodeBuddy",
     platform: raw.platform ?? "CodeBuddyIDE",
     deploymentType: raw.deploymentType ?? "SaaS",
-    version: pkg?.version ?? "0.0.0",
-    ideVersion: readIdeVersion(raw) ?? pkg?.version ?? undefined,
+    version,
+    ideVersion,
     harnessVersion: readHarnessVersion(home),
     models: models.length ? models : localModels,
     agents,
@@ -324,10 +390,10 @@ export function selectPrompt(prompts: PromptEntry[], name: string, modelId: stri
   return candidates.find((p) => !p.tags || p.tags.length === 0) ?? candidates[0];
 }
 
-export function renderPrompt(template: string, vars: Record<string, string>): string {
-  return template
-    .replace(/\{#[\s\S]*?#\}/g, "")
-    .replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_, k: string) => vars[k] ?? "");
+const promptEnv = new Environment(null, { autoescape: false });
+
+export function renderPrompt(template: string, vars: Record<string, unknown>): string {
+  return promptEnv.renderString(template, vars);
 }
 
 // 生成 IDE 的系统提示词信封。chat profile 对应 IDE 的 chat agent（无 instructions）。
@@ -337,7 +403,20 @@ export function buildAgentPrompt(config: ProductConfig, profile: Profile, model:
   if (profile === "craft" && process.env.CODEBUDDY_TODO === "1") name = "craft-agent-prompt-with-todo";
   const prompt = selectPrompt(config.prompts, name, model.id);
   if (!prompt) return undefined;
-  const vars: Record<string, string> = {
+  const vars: Record<string, unknown> = {
+    // 5.1.1 的模板变量名；旧变量继续保留，兼容 5.1.0 及更早模板。
+    modelName: model.name,
+    modelId: model.id,
+    language: "zh-CN",
+    settings: {
+      enabledPlugins: {
+        [profile === "ask" ? "codebuddy-ask@codebuddy-builtin" : "codebuddy-craft@codebuddy-builtin"]: true,
+      },
+      sandbox: { enabled: true },
+    },
+    platform: process.platform,
+    genieProcessFold: "folded",
+    PluginAgentPrompt: "",
     ModelNamePrompt: ` powered by ${model.name} model`,
     SafetyPrompt: "",
     ModelSpecialPrompt: "",
