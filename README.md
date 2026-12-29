@@ -24,7 +24,7 @@ src/
 │   └── responses.ts          # OpenAI Responses 适配
 └── providers/
     ├── codearts/             # 码道适配器（自包含；协议适配复用共享 protocols/）
-    │   ├── index.ts          # provider 模块（prefix="/codearts"，required）
+    │   ├── index.ts          # provider 模块（prefix="/codearts"，required=false）
     │   ├── openai.ts         # 内部统一管线 + OpenAI Chat 门面
     │   ├── snap.ts           # 加密通道（key-exchange + SM4-GCM SSE）
     │   ├── refresher.ts      # STS 自动刷新（DPoP + refresh_token 轮换回写）
@@ -48,7 +48,7 @@ src/
 
 ## 新增 provider
 
-在 `src/providers/<name>/` 实现一个 `ProviderModule`（`name`、`prefix`、`required`、`create()` 返回 `routes` + `health`），并在 `src/index.ts` 的注册表加一行即可。路由匹配由 `src/registry.ts` 统一处理（最长前缀 + 路径边界、404/405/503、聚合 `/healthz`）；Anthropic/Responses 适配优先复用 `src/protocols/`，provider 差异用 `ProtocolCapabilities` 表达（`toolChoice`、`errorShape`、`thinking`）。
+在 `src/providers/<name>/` 实现一个 `ProviderModule`（`name`、`prefix`、`required`、`create()` 返回 `routes` + `health`），并在 `src/index.ts` 的注册表加一行即可。路由匹配由 `src/registry.ts` 统一处理（最长前缀 + 路径边界、404/405/503、聚合 `/healthz`）；provider 启动失败只让其自身前缀返回 503，不阻断其他 provider（`required: true` 才令进程退出；当前 codearts 与 codebuddy 均为可选）。Anthropic/Responses 适配优先复用 `src/protocols/`，provider 差异用 `ProtocolCapabilities` 表达（`toolChoice`、`errorShape`、`thinking`）。
 
 ## 生产启动（launchd，已配置）
 
@@ -89,7 +89,8 @@ bun src/index.ts
 | `CODEBUDDY_HEADER_FIDELITY` | `1` | 是否发 5.x 拟真头（`X-Agent-Purpose`/tracing/`X-Private-Data` 等）；`0` 回退旧头集合 |
 | `CODEBUDDY_IDE_VERSION` | 自动 | 覆盖 `X-IDE-Version`（缺省取 `product.json.genieVersion`） |
 | `CODEBUDDY_GENIE_HOME` | 本机 CodeBuddy 安装路径 | codebuddy 产品配置/提示词来源 |
-| `CODEBUDDY_STATE_DB` | CodeBuddy 的 `state.vscdb` | 凭证与云端产品缓存来源（测试或自定义路径） |
+| `CODEBUDDY_DATA_HOME` | 本机 CodeBuddyExtension/Data/Public | 5.1.1+ 运行时产品配置与云端缓存来源 |
+| `CODEBUDDY_STATE_DB` | CodeBuddy 的 `state.vscdb` | 凭证与旧版云端产品缓存来源（测试或自定义路径） |
 | `CODEBUDDY_PRODUCT_CACHE` | `1` | codebuddy 是否读取云端产品缓存（`0` 关闭，回退 product.json） |
 | `TRACE_CAPTURE_DIR` | 空（关闭） | 四层请求记录输出目录（opt-in）；按天写 `capture-YYYY-MM-DD.jsonl`，详见「请求采集（opt-in）」 |
 | `UPSTREAM_DUMP_DIR` | 空（关闭） | 上游请求转储目录（e2e 依赖）；追加写 `upstream.jsonl`，不改动 |
@@ -144,7 +145,7 @@ resp = client.chat.completions.create(
 )
 ```
 
-- `GET /codebuddy/v1/models` — 当前模型池（云端产品缓存优先，回退 product.json + agent models + 观测模型）。
+- `GET /codebuddy/v1/models` — 当前模型池（5.1.1+ 新版 cloud-product-cache / resolved product 优先，回退旧缓存、product.json + agent models）。
 - `POST /codebuddy/v1/chat/completions` — 流式/非流式、标准 OpenAI 工具调用往返。
 - `POST /codebuddy/v1/messages` — Anthropic Messages（Claude Code / Claude Desktop），text/thinking/tool_use/tool_result 块。
 - `POST /codebuddy/v1/responses` — OpenAI Responses（Codex CLI），instructions/input items、function_call 往返、reasoning summary。
@@ -216,9 +217,9 @@ bun run e2e:corpus [dir]                               # 对入站采集 JSONL �
 - 残余可识别特征：Bun 与内核（Node）的 TLS 指纹差异、OTLP service.name 为占位值
 - 明文回退为死路径：chat 后端硬性要求加密通道（实测 8/8 得到内嵌 415 Unsupported Media Type）。2026-11-25 起代理不再对 chat 回退明文；2026-11-27 起改为按状态级重试表恢复（429 / 406 / 502 总尝试 ≤10，500 / 503 / 504 / 407 总尝试 ≤3，其它 4xx/5xx 与裸网络错误不重试，整次请求共享一份预算）；非流式聚合另行识别 HTTP 200 SSE 内嵌的 Busy（`ModelArts.81101`）与限流码（独立 `.429` 段、HTTP 429 观测到的 `APIG.0308`）并按限流档重试，帧内其它错误、空响应与空闲超时不重试；上游响应头带 `need-switch-model` 时不自动切模型，立即停止重试并返回不可重试的明确错误（409）；401 刷新后的重发不占该预算；`CODEARTS_FORCE_PLAINTEXT=1` 仅作调试开关（明文路径同样占用共享尝试预算，帧内重试不会因此失去上界）
 - codebuddy 支持 OpenAI Chat + Anthropic Messages + OpenAI Responses；遥测（`/v2/report`、`/llm/data/report`、`/v1/traces`）未做，消息中心轮询需 `CODEBUDDY_MSG_CENTER=1` 显式开启
-- codebuddy 模型池读取本机云端产品缓存（24 个，与 IDE 一致）；缓存缺失时回退 product.json + agent models + 观测模型
+- codebuddy 模型池优先读取 5.1.1+ 的 `CodeBuddyExtension/Data/Public/cloud-product-cache` 与 `agent-harness/product/product-config-*.json`，再回退旧版 `state.vscdb.cloud_product_config_cache` 与 `product.json`；2026-12-28 本机 5.1.1 实测为 30 个模型（含 `auto`、`hy4std`、`hy4.1-flash`、`hy4.1-flash-paid` 等）
 - codebuddy 默认不发送 `X-Device-Token`（实测当前通道可省略），不伪造 TuringShield
-- codebuddy 的 ask/craft profile 只切换系统提示词；工具 schema 仅来自客户端 `tools`
+- codebuddy 的 ask/craft profile 只切换系统提示词；5.1.1 起提示词使用 Nunjucks 条件模板，代理以 `autoescape:false` 渲染并注入 `modelName`/`settings`/`PluginAgentPrompt` 等上下文；工具 schema 仍仅来自客户端 `tools`
 - codebuddy 会过滤已知的竞品客户端 system preamble（Claude Code 的 "official CLI" 句）与客户端计费指纹行（`x-anthropic-billing-header:`），避免后端 400 Request blocked；其他敏感 system 仍可能被拦截
 
 <!-- usage-ledger-docs-map -->

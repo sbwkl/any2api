@@ -223,24 +223,27 @@ data: [DONE]
 
 ## 7. Agent 提示词
 
-- 模板在 `product.json.prompts`，按 `tags` 选模型变体；`craft-agent-prompt` / `craft-agent-prompt-with-todo` / `ask-agent-prompt`。
-- 模板只含 `{# 注释 #}` 与 `{{ 变量 }}`，无 `{% if %}`；渲染时去注释、替换变量。
-- 变量：`ModelNamePrompt`（` powered by <name> model`）、`ClawMemory_1..3`、`CodebaseSearchContext`、
-  `AgentsArtifactsPrompt`、`ResultPresentationPrompt`、`ToolResultPresentationPrompt`、`subAgentPrompt` 等。
+- 模板源在 5.1.1+ 为 `CodeBuddyExtension/Data/Public/agent-harness/product/product-config-*.json.configuration.prompts`（回退 `product.json.prompts`），按 `tags` 选模型变体；`craft-agent-prompt` / `ask-agent-prompt`。
+- 5.1.1 使用 Nunjucks 模板（`{% set/if %}`，`autoescape:false`）；`ask-agent-prompt` 与 `craft-agent-prompt` 含条件块。
+- 变量：5.1.1 为 `modelName`、`modelId`、`language`、`settings`（含 `enabledPlugins`/`sandbox`）、
+  `platform`、`genieProcessFold`、`PluginAgentPrompt`；旧版 `ModelNamePrompt`、`ClawMemory_1..3`、
+  `CodebaseSearchContext`、`AgentsArtifactsPrompt`、`ResultPresentationPrompt`、
+  `ToolResultPresentationPrompt`、`subAgentPrompt` 仍兼容填充。
 - 发送前包一层：`<system_prompt>\n...\n</system_prompt>`（可选 `<special_instructions>`）。
 - `chat` agent 无 `instructions`；代理的 `chat` profile 不注入系统提示词。
 - 实测 craft profile：`hy4flash-free` + 默认 craft 模板 → `prompt_tokens≈1550`，请求成功。
 
 ## 8. 模型目录
 
-- 真实客户端的数据源是 `product.json` 与云端产品配置合并；本机 `state.vscdb` 的 `ItemTable` 行
-  `Tencent-Cloud.coding-copilot` 中，`cloud_product_config_cache`（非密钥，按 `userId` 分组）保存了
-  云端下发的 `models` / `agents`，本机实测 **24 个模型**（`auto`、`hy4std`、`hy4flash`、
-  `hy4flash-free`、`deepseek-v4.1-flash`、`glm-5.3`、…），与 IDE 的模型下拉一致。
+- 真实客户端的数据源是运行时产品配置与云端产品配置合并。5.1.1 起：
+  - `CodeBuddyExtension/Data/Public/cloud-product-cache/*.json` 保存云端模型/agents（本机 30 个模型）；
+  - `CodeBuddyExtension/Data/Public/agent-harness/product/product-config-*.json` 保存 resolved product
+    （`configuration.models`/`agents`/`prompts`/`productVersion`/`platformVersion`）；
+  - 旧版 `state.vscdb` 的 `cloud_product_config_cache` 仅作 5.1.0 及更早回退。
 - `/v3/config` 实测只返回 `enterpriseId/productFeatures/productFeaturesConfig`；`/v2/agents` 返回
-  agent 配置但不含 models；因此模型目录以云端产品缓存为主。
-- 代理加载顺序：`cloud_product_config_cache`（按 uid，缺失取最新）→ 失败回退 `product.json.models`
-  + agent models + 观测模型。`CODEBUDDY_PRODUCT_CACHE=0` 可强制回退。
+  agent 配置但不含 models；因此模型目录以云端/运行时产品配置为主。
+- 代理加载顺序：新版 `cloud-product-cache`（按 uid/scope）→ 新版 `product-config-*.json` →
+  旧 vscdb 缓存 → `product.json.models` + agent models + 观测模型。`CODEBUDDY_PRODUCT_CACHE=0` 可强制回退。
 - 未知模型名仍透传给上游，由上游校验。
 
 ## 9. 错误与重试

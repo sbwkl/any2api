@@ -12,6 +12,10 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "@types/nunjucks": "3.2.6",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "nunjucks": "3.2.4"
   }
 }

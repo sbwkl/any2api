@@ -36,6 +36,16 @@ afterEach(() => {
   process.env = { ...oldEnv };
 });
 
+function writeHarnessProductConfig(dataHome: string, configuration: Record<string, unknown>) {
+  const dir = join(dataHome, "agent-harness", "product");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "product-config-1.json"), JSON.stringify({
+    kind: "overlay",
+    schemaVersion: 1,
+    configuration,
+  }));
+}
+
 describe("config", () => {
   test("renderPrompt strips comments and fills variables", () => {
     const out = renderPrompt("{# c #}\nHi {{ Name }}! {{ Missing }}", { Name: "X" });
@@ -155,6 +165,80 @@ describe("config", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("renderPrompt supports 5.1.1 Nunjucks control blocks and expressions", () => {
+    const out = renderPrompt(
+      "{% if enabled %}ON{% else %}OFF{% endif %} {{ modelName }} {{ settings.language or language or 'en' }}",
+      { enabled: true, modelName: "Hy4", settings: { language: "zh-CN" } },
+    );
+    expect(out).toBe("ON Hy4 zh-CN");
+  });
+
+  test("loadProductConfig reads 5.1.1 harness product config before legacy caches", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cb-newcfg-"));
+    try {
+      const genie = join(dir, "genie");
+      const dataHome = join(dir, "data");
+      mkdirSync(genie, { recursive: true });
+      writeFileSync(join(genie, "product.json"), JSON.stringify({
+        endpoint: "https://copilot.tencent.com", genieVersion: "5.0.0", models: [], agents: [], prompts: [],
+      }));
+      writeFileSync(join(genie, "package.json"), JSON.stringify({ version: "5.0.0" }));
+      writeHarnessProductConfig(dataHome, {
+        productVersion: "5.1.1",
+        platformVersion: "5.1.1",
+        models: [{ id: "new-model", name: "New Model", maxInputTokens: 1000, supportsToolCall: true }],
+        agents: [{ name: "craft", models: ["new-model"] }, { name: "securityReviewer", models: ["new-model"] }],
+        prompts: [{ name: "craft-agent-prompt", template: "{{ modelName }}" }],
+      });
+      const dbPath = join(dir, "state.vscdb");
+      const db = new Database(dbPath);
+      db.run("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)");
+      db.run("INSERT INTO ItemTable (key, value) VALUES (?, ?)", [
+        "Tencent-Cloud.coding-copilot",
+        JSON.stringify({
+          cloud_product_config_cache: [{
+            userId: "u1", ts: 1,
+            data: { models: [{ id: "old-model", name: "Old" }], agents: [] },
+          }],
+        }),
+      ]);
+      db.close();
+      process.env.CODEBUDDY_GENIE_HOME = genie;
+      process.env.CODEBUDDY_DATA_HOME = dataHome;
+      process.env.CODEBUDDY_STATE_DB = dbPath;
+      const cfg = loadProductConfig("u1");
+      expect(cfg.version).toBe("5.1.1");
+      expect(cfg.ideVersion).toBe("5.1.1");
+      expect(cfg.models.map((m) => m.id)).toEqual(expect.arrayContaining(["new-model"]));
+      expect(cfg.models.map((m) => m.id)).not.toContain("old-model");
+      expect(cfg.prompts).toHaveLength(1);
+      expect(cfg.agents.map((a) => a.name)).toEqual(expect.arrayContaining(["craft", "securityReviewer"]));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("buildAgentPrompt renders the 5.1.1 craft template without leftover markers", () => {
+    const config: ProductConfig = {
+      ...baseConfig,
+      version: "5.1.1",
+      ideVersion: "5.1.1",
+      prompts: [{
+        name: "craft-agent-prompt",
+        template: [
+          "{% set mode = 'craft' %}",
+          "{% if mode == 'craft' %}You are powered by {{ modelName }}.{% endif %}",
+          "{% if PluginAgentPrompt %}ROLE {{ PluginAgentPrompt }}{% endif %}",
+        ].join(" "),
+      }],
+    };
+    const out = buildAgentPrompt(config, "craft", { id: "hy4.1-flash-paid", name: "Hy4.1 flash" });
+    expect(out).toContain("You are powered by Hy4.1 flash.");
+    expect(out).not.toContain("{%");
+    expect(out).not.toContain("{{");
+    expect(out).not.toContain("ROLE");
   });
 
   test("resolveModel returns undefined for unknown models", () => {

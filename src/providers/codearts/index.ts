@@ -104,7 +104,8 @@ export async function createProvider(): Promise<ProviderInstance> {
 export const codeartsProvider: ProviderModule = {
   name: "codearts",
   prefix: "/codearts",
-  required: true,
+  // 可选 provider：凭证/初始化失败时仅 /codearts 前缀返回 503，不得阻断服务启动与其他 provider（如 codebuddy）。
+  required: false,
   create: createProvider,
 };
 
