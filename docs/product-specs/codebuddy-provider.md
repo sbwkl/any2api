@@ -167,8 +167,8 @@ Owner：wayne
 | 2026-11-24-anthropic-tool-assembly | 修复 Anthropic 消息组装：图片丢失、工具调用拆分、静默空回答（R40–R43） | 进行中 | [2026-11-24-anthropic-tool-assembly](../exec-plans/active/2026-11-24-anthropic-tool-assembly.md) |
 | 2026-11-24-e2e-conformance-suite | 实弹 e2e 相似度矩阵与基线（测试基础设施，暴露的缺口另开分支修复） | 已验证（未合并） | [2026-11-24-e2e-conformance-suite](../exec-plans/active/2026-11-24-e2e-conformance-suite.md) |
 | 2026-11-25-codearts-usage-semantics | CodeArts Anthropic usage 未缓存输入语义修复（R37） | 开发中 | [2026-11-25-codearts-usage-semantics](../exec-plans/active/2026-11-25-codearts-usage-semantics.md) |
-| 2026-12-28-codebuddy-5.1.1-compat | CodeBuddy 5.1.1 产品配置迁移与 Nunjucks 提示词渲染兼容 | 开发中 | [2026-12-28-codebuddy-5.1.1-compat](../exec-plans/active/2026-12-28-codebuddy-5.1.1-compat.md) |
-| 2026-12-29-provider-startup-isolation | provider 启动隔离：codearts 失败不阻断 codebuddy（R16） | 已实现（待部署验证） | [2026-12-29-provider-startup-isolation](../exec-plans/active/2026-12-29-provider-startup-isolation.md) |
+| 2026-12-28-codebuddy-5.1.1-compat | CodeBuddy 5.1.1 产品配置迁移与 Nunjucks 提示词渲染兼容 | 已验证 | [2026-12-28-codebuddy-5.1.1-compat](../exec-plans/completed/2026-12-28-codebuddy-5.1.1-compat.md) |
+| 2026-12-29-provider-startup-isolation | provider 启动隔离：codearts 失败不阻断 codebuddy（R16） | 已验证 | [2026-12-29-provider-startup-isolation](../exec-plans/completed/2026-12-29-provider-startup-isolation.md) |
 
 ## 11. 链接
 
