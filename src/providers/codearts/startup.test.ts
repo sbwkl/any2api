@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { planStartupCredentials } from "./index";
+import { planStartupCredentials, codeartsProvider } from "./index";
+import { mountProviders, type ProviderModule } from "../../registry";
 import { toCredentials, type SecretAuth } from "./refresher";
 import type { Credentials } from "./signer";
 
@@ -87,5 +88,33 @@ describe("codearts startup credential plan", () => {
 
   test("missing credentials on both sides fail", () => {
     expect(() => planStartupCredentials(null, null)).toThrow("未找到凭证");
+  });
+});
+
+describe("provider isolation", () => {
+  test("codearts 声明为可选：启动失败不阻断其他 provider（codebuddy）", async () => {
+    expect(codeartsProvider.required ?? false).toBe(false);
+    // 模拟事故：codearts 缺凭证 create() 抛错，同进程的 codebuddy 仍应可服务，/codearts 返回 503。
+    const failingCodearts: ProviderModule = {
+      ...codeartsProvider,
+      create: async () => { throw new Error("未找到凭证：请先打开码道 CodeArts Agent 登录一次"); },
+    };
+    const codebuddy: ProviderModule = {
+      name: "codebuddy",
+      prefix: "/codebuddy",
+      required: false,
+      create: async () => ({
+        routes: [{ method: "GET", path: "/v1/models", handle: () => Response.json({ ok: true }) }],
+        health: () => ({ ok: true }),
+      }),
+    };
+    const handler = await mountProviders([failingCodearts, codebuddy]);
+    const cb = await handler(new Request("http://localhost/codebuddy/v1/models"));
+    expect(cb.status).toBe(200);
+    const ca = await handler(new Request("http://localhost/codearts/v1/models"));
+    expect(ca.status).toBe(503);
+    const body: any = await ca.json();
+    expect(body.error.type).toBe("provider_unavailable");
+    expect(body.error.message).toContain("未找到凭证");
   });
 });

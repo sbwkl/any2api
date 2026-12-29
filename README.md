@@ -24,7 +24,7 @@ src/
 │   └── responses.ts          # OpenAI Responses 适配
 └── providers/
     ├── codearts/             # 码道适配器（自包含；协议适配复用共享 protocols/）
-    │   ├── index.ts          # provider 模块（prefix="/codearts"，required）
+    │   ├── index.ts          # provider 模块（prefix="/codearts"，required=false）
     │   ├── openai.ts         # 内部统一管线 + OpenAI Chat 门面
     │   ├── snap.ts           # 加密通道（key-exchange + SM4-GCM SSE）
     │   ├── refresher.ts      # STS 自动刷新（DPoP + refresh_token 轮换回写）
@@ -48,7 +48,7 @@ src/
 
 ## 新增 provider
 
-在 `src/providers/<name>/` 实现一个 `ProviderModule`（`name`、`prefix`、`required`、`create()` 返回 `routes` + `health`），并在 `src/index.ts` 的注册表加一行即可。路由匹配由 `src/registry.ts` 统一处理（最长前缀 + 路径边界、404/405/503、聚合 `/healthz`）；Anthropic/Responses 适配优先复用 `src/protocols/`，provider 差异用 `ProtocolCapabilities` 表达（`toolChoice`、`errorShape`、`thinking`）。
+在 `src/providers/<name>/` 实现一个 `ProviderModule`（`name`、`prefix`、`required`、`create()` 返回 `routes` + `health`），并在 `src/index.ts` 的注册表加一行即可。路由匹配由 `src/registry.ts` 统一处理（最长前缀 + 路径边界、404/405/503、聚合 `/healthz`）；provider 启动失败只让其自身前缀返回 503，不阻断其他 provider（`required: true` 才令进程退出；当前 codearts 与 codebuddy 均为可选）。Anthropic/Responses 适配优先复用 `src/protocols/`，provider 差异用 `ProtocolCapabilities` 表达（`toolChoice`、`errorShape`、`thinking`）。
 
 ## 生产启动（launchd，已配置）
 

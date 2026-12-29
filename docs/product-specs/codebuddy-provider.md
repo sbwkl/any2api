@@ -89,7 +89,7 @@ Owner：wayne
 - **R13**：When 收到 `POST /codebuddy/v1/responses`, the system shall 将 Responses 请求转换为 OpenAI chat 请求（instructions、input 的 message/function_call/function_call_output、tools、reasoning.effort、max_output_tokens），并把响应转换回 Responses object（非流式）或 Responses SSE（流式）。
 - **R14**：Where `CODEBUDDY_MSG_CENTER=1`, the system shall 每 30s 调用 `/v2/msg-center/message/summary`，使用当前凭证；失败静默，不影响 chat。
 - **R15**：Where `CODEBUDDY_AUTO_REFRESH=0`, the system shall 不在 401 时自动刷新 token（默认仍自动刷新并重试一次）。
-- **R16**：When 服务启动, the system shall 通过注册表按 provider 前缀分发路由；匹配使用最长前缀 + 路径边界（`prefix` 或 `prefix + "/"`），未知路径返回 404，已知路径错误方法返回 405，可选 provider 不可用时其前缀返回 503，`required` provider 创建失败时进程退出。
+- **R16**：When 服务启动, the system shall 通过注册表按 provider 前缀分发路由；匹配使用最长前缀 + 路径边界（`prefix` 或 `prefix + "/"`），未知路径返回 404，已知路径错误方法返回 405，可选 provider 不可用时其前缀返回 503；任一 provider 创建失败不得阻断服务启动或其他 provider 提供服务（codearts 凭证不可用不得影响 codebuddy，`/codearts/*` 返回 503 即可）；仅 `required: true` 的 provider 创建失败时进程退出（当前 codearts 与 codebuddy 均为可选）。
 - **R17**：The system shall 通过共享协议层（`src/protocols/`）提供 Anthropic Messages 与 Responses 路由；provider 差异通过 `ProtocolCapabilities`（`toolChoice`、`normalizeErrors`、`thinking`）表达，共享层不得按 provider 名称分支。
 - **R18**：When 收到 `GET /healthz`, the system shall 返回聚合 JSON（`{ok, providers:[...]}`），其中每个 provider 报告 `ok` 与可选详情。
 - **R19**：When 上游返回 `code 6020`, the system shall 读取 `retry_after`（或调用 `/v2/chat/queue/status` 获取），等待后重试一次；若等待超过 `CODEBUDDY_QUEUE_TIMEOUT_MS`（默认 120000）或重试仍为 6020，返回 429；`code 6021/6022/14003` 映射为 429 并保留上游 message。
@@ -168,6 +168,7 @@ Owner：wayne
 | 2026-11-24-e2e-conformance-suite | 实弹 e2e 相似度矩阵与基线（测试基础设施，暴露的缺口另开分支修复） | 已验证（未合并） | [2026-11-24-e2e-conformance-suite](../exec-plans/active/2026-11-24-e2e-conformance-suite.md) |
 | 2026-11-25-codearts-usage-semantics | CodeArts Anthropic usage 未缓存输入语义修复（R37） | 开发中 | [2026-11-25-codearts-usage-semantics](../exec-plans/active/2026-11-25-codearts-usage-semantics.md) |
 | 2026-12-28-codebuddy-5.1.1-compat | CodeBuddy 5.1.1 产品配置迁移与 Nunjucks 提示词渲染兼容 | 开发中 | [2026-12-28-codebuddy-5.1.1-compat](../exec-plans/active/2026-12-28-codebuddy-5.1.1-compat.md) |
+| 2026-12-29-provider-startup-isolation | provider 启动隔离：codearts 失败不阻断 codebuddy（R16） | 已实现（待部署验证） | [2026-12-29-provider-startup-isolation](../exec-plans/active/2026-12-29-provider-startup-isolation.md) |
 
 ## 11. 链接
 
