@@ -391,6 +391,61 @@ describe("shared protocol routes (codearts capabilities)", () => {
     expect(out.messages[2].tool_call_id).toBe("c2");
   });
 
+  test("Responses function_call_output image becomes image_url parts, not JSON text", () => {
+    const out = responsesToOpenAi({
+      model: "m",
+      input: [
+        { type: "function_call", call_id: "c1", name: "view_image", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "c1",
+          output: [{ type: "input_image", image_url: "data:image/png;base64,QUJD" }],
+        },
+      ],
+    });
+    const tool = out.messages.find((m: any) => m.role === "tool");
+    expect(tool.content).toEqual([{ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }]);
+    expect(JSON.stringify(tool)).not.toContain("input_image");
+  });
+
+  test("Responses function_call_output mixed text and image keeps text then image_url", () => {
+    const out = responsesToOpenAi({
+      model: "m",
+      input: [
+        { type: "function_call", call_id: "c1", name: "view_image", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "c1",
+          output: [
+            { type: "input_text", text: "shot:" },
+            { type: "input_image", image_url: "https://example.com/a.png" },
+          ],
+        },
+      ],
+    });
+    const tool = out.messages.find((m: any) => m.role === "tool");
+    expect(tool.content).toEqual([
+      { type: "text", text: "shot:" },
+      { type: "image_url", image_url: { url: "https://example.com/a.png" } },
+    ]);
+  });
+
+  test("Responses text-only function_call_output array collapses to a string", () => {
+    const out = responsesToOpenAi({
+      model: "m",
+      input: [
+        { type: "function_call", call_id: "c1", name: "f", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "c1",
+          output: [{ type: "input_text", text: "a" }, { type: "input_text", text: "b" }],
+        },
+      ],
+    });
+    const tool = out.messages.find((m: any) => m.role === "tool");
+    expect(tool.content).toBe("ab");
+  });
+
   test("reasoning between function_call items does not split the tool-call group", () => {
     const out = responsesToOpenAi({
       model: "m",

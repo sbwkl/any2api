@@ -1,7 +1,7 @@
 # 2026-12-29 provider 启动隔离（codearts 失败不阻断 codebuddy）
 
 类型：变更
-状态：已实现（待部署验证）
+状态：已验证
 Owner：wayne
 所属模块/入口：`src/providers/codearts/index.ts`、`src/providers/codearts/startup.test.ts`
 功能卡：[codebuddy-provider](../../product-specs/codebuddy-provider.md)（R16）
@@ -37,7 +37,7 @@ Owner：wayne
 
 - 新增单测（`startup.test.ts`「provider isolation」）：断言 `codeartsProvider` 非 required，并模拟 codearts `create()` 抛「未找到凭证」时 `/codebuddy/v1/models` 200、`/codearts/v1/models` 503 `provider_unavailable`。
 - 全量门禁：`bun run check`（测试 / build / `tsc --noEmit` / 文档链接）通过。
-- 生产：`launchctl kickstart` 后 `/healthz` 中 codebuddy `ok:true`、codearts `ok:false`；`/codebuddy/v1/models` 200，`/codearts/v1/models` 503。
+- 生产（2026-12-29 部署验证）：`launchctl kickstart` 后 `/healthz` 中 codebuddy `ok:true`、codearts `ok:false`；`/codebuddy/v1/models` 200（30 个模型），`/codearts/v1/models` 503 `provider_unavailable`；服务保持 running。
 
 ## 6. 回滚方案
 

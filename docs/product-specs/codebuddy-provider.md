@@ -118,8 +118,9 @@ Owner：wayne
 - **R41**：When 一条 Anthropic 消息同时含文本、`thinking` 与 `tool_use` 块, the system shall 产出同一条 assistant 消息，携带 `content`、`reasoning_content` 与 `tool_calls`；不得拆成多条 assistant 消息。
 - **R42**：When 工具调用缺少对应 `tool_result`（含其后插入 assistant 消息的情形）, the system shall 在该调用之后补一条合成 tool 消息（内容说明结果缺失、按失败处理）；when `tool_result` 找不到对应 `tool_use`, the system shall 将其降级为 user 文本而非裸 tool 消息；when 末尾 user 轮翻译为空, the system shall 补 `(no content)` 占位，请求不得以 assistant 结尾被当作预填（末尾轮留下了工具结果时是工具循环的合法中间态，不补占位）。
 - **R43**：When 上游 SSE 帧携带 `error_code`/`error_msg`（或 `error.code`/`error.message`）且无 choices，或整条流没有任何 choices, the system shall 发出 Anthropic `error` 事件，不得以 `message_delta{stop_reason:"end_turn"}` 收尾；`content_filter` 映射为 `refusal` 而非 `end_turn`。非流式聚合路径遇到同样的流按 R21 返回 502，并在错误信息里带上上游原话。
+- **R44**：When Responses `function_call_output.output` 为内容数组, the system shall 将其按 OpenAI chat 多模态 content parts 映射（`input_text` → 文本、`input_image` → `image_url`），不得把 `input_image`/base64 整体 `JSON.stringify` 成普通文本；纯文本数组压成字符串；非数组/非字符串对象保持 JSON 序列化。
 
-每条 R 的验证位置见 CHG-0001 / CHG-0002 §5；新增 R40–R43 的验证位置见 [2026-11-24-anthropic-tool-assembly](../exec-plans/active/2026-11-24-anthropic-tool-assembly.md) §5，测试映射在 `src/protocols/anthropic-assembly.test.ts` 与 `src/shared/sse.test.ts`；R37 覆盖 codearts 的能力位与扣减公式见 [2026-11-25-codearts-usage-semantics](../exec-plans/active/2026-11-25-codearts-usage-semantics.md) §5。
+每条 R 的验证位置见 CHG-0001 / CHG-0002 §5；新增 R40–R43 的验证位置见 [2026-11-24-anthropic-tool-assembly](../exec-plans/active/2026-11-24-anthropic-tool-assembly.md) §5，测试映射在 `src/protocols/anthropic-assembly.test.ts` 与 `src/shared/sse.test.ts`；R44 的验证位置见 [2027-01-02-responses-tool-image-content](../exec-plans/active/2027-01-02-responses-tool-image-content.md) §5，测试映射在 `src/protocols/protocols.test.ts`；R37 覆盖 codearts 的能力位与扣减公式见 [2026-11-25-codearts-usage-semantics](../exec-plans/active/2026-11-25-codearts-usage-semantics.md) §5。
 
 ## 8. 风险与兔子洞
 
@@ -167,8 +168,9 @@ Owner：wayne
 | 2026-11-24-anthropic-tool-assembly | 修复 Anthropic 消息组装：图片丢失、工具调用拆分、静默空回答（R40–R43） | 进行中 | [2026-11-24-anthropic-tool-assembly](../exec-plans/active/2026-11-24-anthropic-tool-assembly.md) |
 | 2026-11-24-e2e-conformance-suite | 实弹 e2e 相似度矩阵与基线（测试基础设施，暴露的缺口另开分支修复） | 已验证（未合并） | [2026-11-24-e2e-conformance-suite](../exec-plans/active/2026-11-24-e2e-conformance-suite.md) |
 | 2026-11-25-codearts-usage-semantics | CodeArts Anthropic usage 未缓存输入语义修复（R37） | 开发中 | [2026-11-25-codearts-usage-semantics](../exec-plans/active/2026-11-25-codearts-usage-semantics.md) |
-| 2026-12-28-codebuddy-5.1.1-compat | CodeBuddy 5.1.1 产品配置迁移与 Nunjucks 提示词渲染兼容 | 开发中 | [2026-12-28-codebuddy-5.1.1-compat](../exec-plans/active/2026-12-28-codebuddy-5.1.1-compat.md) |
-| 2026-12-29-provider-startup-isolation | provider 启动隔离：codearts 失败不阻断 codebuddy（R16） | 已实现（待部署验证） | [2026-12-29-provider-startup-isolation](../exec-plans/active/2026-12-29-provider-startup-isolation.md) |
+| 2026-12-28-codebuddy-5.1.1-compat | CodeBuddy 5.1.1 产品配置迁移与 Nunjucks 提示词渲染兼容 | 已验证 | [2026-12-28-codebuddy-5.1.1-compat](../exec-plans/completed/2026-12-28-codebuddy-5.1.1-compat.md) |
+| 2026-12-29-provider-startup-isolation | provider 启动隔离：codearts 失败不阻断 codebuddy（R16） | 已验证 | [2026-12-29-provider-startup-isolation](../exec-plans/completed/2026-12-29-provider-startup-isolation.md) |
+| 2027-01-02-responses-tool-image-content | 修复 Responses function_call_output 图片被 JSON 化成文本导致 11115（R44） | 开发中 | [2027-01-02-responses-tool-image-content](../exec-plans/active/2027-01-02-responses-tool-image-content.md) |
 
 ## 11. 链接
 

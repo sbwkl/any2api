@@ -155,11 +155,14 @@ function inputItemsToMessages(input: any, toolMap: ResponsesToolMap): any[] {
     }
     if (item?.type === "function_call_output") {
       flush();
-      out.push({
-        role: "tool",
-        tool_call_id: item.call_id,
-        content: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? ""),
-      });
+      // Responses 的工具输出可以是内容数组（如 view_image 返回 input_image）。
+      // 数组必须按多模态 content parts 映射：直接 JSON.stringify 会把 base64 变成普通文本，
+      // 既把图片丢掉，又让上下文按字符暴涨（实测 610KB 截图 ≈ 42 万 token）。
+      let content: any;
+      if (typeof item.output === "string") content = item.output;
+      else if (Array.isArray(item.output)) content = messageContentToOpenAi(item.output);
+      else content = JSON.stringify(item.output ?? "");
+      out.push({ role: "tool", tool_call_id: item.call_id, content });
       continue;
     }
     if (item?.type === "message" || (!item?.type && item?.role)) {
